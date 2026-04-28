@@ -1,0 +1,93 @@
+name: CI/CD — FlightRadar AI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ── Job 1: Tests & Linting ──────────────────────────────────────────────────
+  test:
+    name: 🧪 Tests & Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pytest-cov ruff
+
+      - name: Lint with ruff
+        run: ruff check src/ data/ --ignore E501
+
+      - name: Run tests with coverage
+        env:
+          # En tests usamos mock data, no necesitamos keys reales
+          AMADEUS_API_KEY: "test_key"
+          AMADEUS_API_SECRET: "test_secret"
+          TEQUILA_API_KEY: "test_key"
+        run: |
+          pytest tests/ -v --cov=src --cov-report=term-missing --cov-fail-under=80
+
+  # ── Job 2: Docker Build ─────────────────────────────────────────────────────
+  docker:
+    name: 🐳 Docker Build
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (no push on test)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: false
+          tags: flightradar-ai:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # ── Job 3: Deploy to Hugging Face Spaces ────────────────────────────────────
+  deploy-hf:
+    name: 🚀 Deploy → Hugging Face Spaces
+    runs-on: ubuntu-latest
+    needs: [test, docker]
+    if: github.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          lfs: true
+
+      - name: Push to Hugging Face Spaces
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # Reemplaza con tu usuario y nombre del Space
+          HF_SPACE: ${{ secrets.HF_USERNAME }}/flightradar-ai
+        run: |
+          git config --global user.email "ci@flightradar-ai.com"
+          git config --global user.name "FlightRadar CI"
+
+          # Configurar remote de HF
+          git remote add hf https://ci:${HF_TOKEN}@huggingface.co/spaces/${HF_SPACE}
+
+          # Push al Space (fuerza porque HF puede tener historia diferente)
+          git push hf main --force
+
+          echo "✅ Deployed to https://huggingface.co/spaces/${HF_SPACE}"
